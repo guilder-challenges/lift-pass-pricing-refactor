@@ -4,14 +4,15 @@ import {expect} from 'chai';
 
 describe('prices', () => {
 
-    let app, connection
+    let app: any, db: any
 
     beforeEach(async () => {
-        ({app, connection} = await createApp())
+        process.env.DB_PATH = ':memory:';
+        ({app, db} = await createApp())
     });
 
     afterEach(async () => {
-        await connection.end()
+        db.close()
     });
 
     it('does something', async () => {
