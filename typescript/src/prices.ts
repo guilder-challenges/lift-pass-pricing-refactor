@@ -1,6 +1,8 @@
 import express from "express";
 import Database from "better-sqlite3";
 import path from "path";
+import { PriceRepository } from "./repository";
+import { PricingService } from "./pricing";
 
 async function createApp() {
     const app = express()
@@ -34,82 +36,52 @@ async function createApp() {
         `);
     }
 
-    app.put('/prices', async (req, res) => {
-        const liftPassCost = req.query.cost
-        const liftPassType = req.query.type
+    const repository = new PriceRepository(db);
+    const pricingService = new PricingService();
 
-        const existing = db.prepare('SELECT pass_id FROM base_price WHERE type = ?').get(liftPassType);
-        if (existing) {
-            db.prepare('UPDATE base_price SET cost = ? WHERE type = ?').run(liftPassCost, liftPassType);
-        } else {
-            db.prepare('INSERT INTO base_price (type, cost) VALUES (?, ?)').run(liftPassType, liftPassCost);
-        }
+    app.put('/prices', async (req, res) => {
+        const liftPassCost = req.query.cost as string;
+        const liftPassType = req.query.type as string;
+
+        repository.updateBasePrice(liftPassType, parseInt(liftPassCost));
 
         res.json()
     })
 
     app.get('/prices', async (req, res) => {
-        const result = db.prepare(
-            'SELECT cost FROM base_price WHERE type = ?'
-        ).get(req.query.type) as any;
+        const passType = req.query.type as string;
+        const date = req.query.date as string | undefined;
 
-        if (req.query.age as any < 6) {
-            res.json({cost: 0})
-        } else {
-            if (req.query.type !== 'night') {
-                const holidays = db.prepare(
-                    'SELECT * FROM holidays'
-                ).all() as any[];
+        const basePrice = repository.getBasePrice(passType);
 
-                let isHoliday;
-                let reduction = 0
-                for (let row of holidays) {
-                    let holiday = new Date(row.holiday)
-                    if (req.query.date) {
-                        let d = new Date(req.query.date as string)
-                        if (d.getFullYear() === holiday.getFullYear()
-                            && d.getMonth() === holiday.getMonth()
-                            && d.getDate() === holiday.getDate()) {
-
-                            isHoliday = true
-                        }
-                    }
-
-                }
-
-                if (!isHoliday && new Date(req.query.date as string).getDay() === 1) {
-                    reduction = 35
-                }
-
-                // TODO apply reduction for others
-                if (req.query.age as any < 15) {
-                    res.json({cost: Math.ceil(result.cost * .7)})
-                } else {
-                    if (req.query.age === undefined) {
-                        let cost = result.cost * (1 - reduction / 100)
-                        res.json({cost: Math.ceil(cost)})
-                    } else {
-                        if (req.query.age as any > 64) {
-                            let cost = result.cost * .75 * (1 - reduction / 100)
-                            res.json({cost: Math.ceil(cost)})
-                        } else {
-                            let cost = result.cost * (1 - reduction / 100)
-                            res.json({cost: Math.ceil(cost)})
-                        }
-                    }
-                }
-            } else {
-                if (req.query.age as any >= 6) {
-                    if (req.query.age as any > 64) {
-                        res.json({cost: Math.ceil(result.cost * .4)})
-                    } else {
-                        res.json(result)
-                    }
-                } else {
-                    res.json({cost: 0})
-                }
-            }
+        if (basePrice === null) {
+            return res.status(404).json({ error: 'Pass type not found' });
         }
+
+        // Handle multi-pass request with ages parameter
+        if (req.query.ages) {
+            const ages = (req.query.ages as string).split(',').map(a => parseInt(a.trim()));
+            const prices = ages.map(age => ({
+                age,
+                cost: pricingService.calculatePrice(
+                    { passType, age, date },
+                    basePrice,
+                    (d) => repository.isHoliday(d)
+                )
+            }));
+
+            return res.json({ prices });
+        }
+
+        // Handle single-pass request with age parameter
+        const age = req.query.age ? parseInt(req.query.age as string) : undefined;
+        const cost = pricingService.calculatePrice(
+            { passType, age, date },
+            basePrice,
+            (d) => repository.isHoliday(d)
+        );
+
+        res.json({ cost });
     })
 
     return {app, db}
